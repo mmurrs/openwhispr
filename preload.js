@@ -601,6 +601,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   // Local Parakeet (NVIDIA) functions
   transcribeLocalParakeet: (audioBlob, options) =>
     ipcRenderer.invoke("transcribe-local-parakeet", audioBlob, options),
+  cancelLocalCohereMlx: (requestId) => ipcRenderer.invoke("cancel-local-cohere-mlx", requestId),
   checkParakeetInstallation: () => ipcRenderer.invoke("check-parakeet-installation"),
   downloadParakeetModel: (modelName) => ipcRenderer.invoke("download-parakeet-model", modelName),
   onParakeetDownloadProgress: registerListener("parakeet-download-progress"),

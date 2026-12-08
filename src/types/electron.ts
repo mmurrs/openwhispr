@@ -1473,6 +1473,7 @@ export interface ParakeetModelResult {
   success: boolean;
   model: string;
   downloaded: boolean;
+  supported?: boolean;
   path?: string;
   size_bytes?: number;
   size_mb?: number;
@@ -1514,6 +1515,8 @@ export interface ParakeetDownloadProgressData {
 export interface ParakeetTranscriptionResult {
   success: boolean;
   text?: string;
+  words?: { word: string; start: number; end: number }[];
+  segments?: { text: string; start: number; end: number; words?: { word: string; start: number; end: number }[] }[];
   message?: string;
   error?: string;
 }
@@ -2681,8 +2684,9 @@ declare global {
       // Parakeet operations (NVIDIA via sherpa-onnx)
       transcribeLocalParakeet: (
         audioBlob: ArrayBuffer,
-        options?: { model?: string; language?: string }
+        options?: { model?: string; language?: string; requestId?: string }
       ) => Promise<ParakeetTranscriptionResult>;
+      cancelLocalCohereMlx: (requestId: string) => Promise<{ success: boolean }>;
       checkParakeetInstallation: () => Promise<ParakeetCheckResult>;
       downloadParakeetModel: (modelName: string) => Promise<ParakeetModelResult>;
       onParakeetDownloadProgress: (

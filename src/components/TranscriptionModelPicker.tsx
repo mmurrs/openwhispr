@@ -24,6 +24,7 @@ import {
   TranscriptionProviderData,
   WHISPER_MODEL_INFO,
   PARAKEET_MODEL_INFO,
+  isCohereMlxModel,
   isSherpaLocalProvider,
 } from "../models/ModelRegistry";
 import {
@@ -83,6 +84,7 @@ interface LocalModel {
   model: string;
   size_mb?: number;
   downloaded?: boolean;
+  supported?: boolean;
 }
 
 interface LocalModelCardProps {
@@ -617,6 +619,8 @@ export default function TranscriptionModelPicker({
 
   useEffect(() => {
     if (parakeetCapability?.supported !== false) return;
+    if (isCohereMlxModel(selectedLocalModel) &&
+        parakeetModels.find((model) => model.model === selectedLocalModel)?.supported !== false) return;
 
     // Tabs are pure browse state, so the browsed tab and the committed
     // provider must each leave the sherpa tabs on their own: moving the tab off
@@ -710,6 +714,9 @@ export default function TranscriptionModelPicker({
     ).map((provider) =>
       usesParakeetManager(provider.id) &&
       parakeetCapability?.supported === false &&
+      !(provider.id === "cohere" && parakeetModels.some(
+        (model) => isCohereMlxModel(model.model) && model.supported === true
+      )) &&
       !installedInFamily(provider.id)
         ? {
             ...provider,
@@ -1228,7 +1235,9 @@ export default function TranscriptionModelPicker({
   const handleParakeetModelSelect = useCallback(
     (modelId: string) => {
       if (
-        parakeetCapability?.supported === false ||
+        (isCohereMlxModel(modelId)
+          ? parakeetModels.find((model) => model.model === modelId)?.supported === false
+          : parakeetCapability?.supported === false) ||
         !isLocalModelAllowedByPolicy(usePolicyStore.getState(), "transcription", modelId)
       )
         return;
@@ -1236,14 +1245,14 @@ export default function TranscriptionModelPicker({
       // The engine, not the publisher, decides the route: a streaming model published by
       // Cohere still runs on the NVIDIA/sherpa streaming path.
       const provider =
-        getRegistryData().parakeetModels[modelId]?.modelType === "cohere-transcribe"
+        ["cohere-transcribe", "cohere-mlx"].includes(getRegistryData().parakeetModels[modelId]?.modelType ?? "")
           ? "cohere"
           : "nvidia";
       setInternalLocalProvider(organization);
       onLocalProviderSelect?.(provider);
       onLocalModelSelect(modelId, provider);
     },
-    [onLocalModelSelect, onLocalProviderSelect, parakeetCapability]
+    [onLocalModelSelect, onLocalProviderSelect, parakeetCapability, parakeetModels]
   );
 
   const handleBaseUrlBlur = useCallback(() => {
@@ -1589,7 +1598,7 @@ export default function TranscriptionModelPicker({
 
   // Organization tabs share the sherpa-onnx inventory and installation backend.
   const renderParakeetModels = () => {
-    const modelsToRender = (
+    const modelsToRender: LocalModel[] = (
       parakeetModels.length === 0
         ? Object.entries(PARAKEET_MODEL_INFO).map(([modelId, info]) => ({
             model: modelId,
@@ -1632,7 +1641,9 @@ export default function TranscriptionModelPicker({
                 }
                 policyBlocked={!isLocalModelAllowedByPolicy(policyState, "transcription", modelId)}
                 policyRefusal={localModelRowRefusal(policyState, "transcription")}
-                unavailable={parakeetCapability?.supported === false}
+                unavailable={isCohereMlxModel(modelId)
+                  ? model.supported === false
+                  : parakeetCapability?.supported === false}
                 isDownloaded={model.downloaded ?? false}
                 isDownloading={isDownloadingParakeetModel(modelId)}
                 isCancelling={isCancellingParakeetModel(modelId)}

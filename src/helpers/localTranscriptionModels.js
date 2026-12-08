@@ -31,7 +31,7 @@ function listLocalTranscriptionModels({ whisperManager, parakeetManager, env = p
   const sherpa = runnableModelIds("parakeetModels", (model) =>
     parakeetManager.isModelDownloaded(model)
   ).map((model) => {
-    const provider = getModelType(model) === "cohere-transcribe" ? "cohere" : "nvidia";
+    const provider = ["cohere-transcribe", "cohere-mlx"].includes(getModelType(model)) ? "cohere" : "nvidia";
     return {
       provider,
       model,

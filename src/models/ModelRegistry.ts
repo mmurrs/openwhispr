@@ -144,7 +144,7 @@ export interface ParakeetModelInfo {
   language: string;
   supportedLanguages: string[];
   runtime?: "offline" | "online";
-  modelType?: "transducer" | "cohere-transcribe";
+  modelType?: "transducer" | "cohere-transcribe" | "cohere-mlx";
   /** Verified sherpa decoder type; skips redundant encoder loading during detection. */
   sherpaModelType?: "nemo_transducer";
   organization?: { id: string; name: string };
@@ -606,7 +606,11 @@ export function isOnlineParakeetModel(modelId: string): boolean {
 }
 
 export function isCohereTranscribeModel(modelId: string): boolean {
-  return getRunnableSpeechModel("parakeetModels", modelId)?.modelType === "cohere-transcribe";
+  return ["cohere-transcribe", "cohere-mlx"].includes(getRunnableSpeechModel("parakeetModels", modelId)?.modelType ?? "");
+}
+
+export function isCohereMlxModel(modelId: string): boolean {
+  return getRunnableSpeechModel("parakeetModels", modelId)?.modelType === "cohere-mlx";
 }
 
 // Both providers run on the parakeet/sherpa-onnx stack; only whisper differs.

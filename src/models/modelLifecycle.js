@@ -50,7 +50,7 @@ export function retiredLocalSpeechReplacement(
   const retired = getRetiredModel(section, "", modelId);
   if (!retired) return null;
   const models = getRegistryData()[section];
-  const engine = (model) => model.modelType === "cohere-transcribe";
+  const engine = (model) => ["cohere-transcribe", "cohere-mlx"].includes(model.modelType);
   const offered = Object.keys(models)
     .filter((id) => engine(models[id]) === engine(retired))
     .sort(

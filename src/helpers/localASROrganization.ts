@@ -12,7 +12,7 @@ export const LOCAL_ASR_ORGANIZATIONS = [
 export function getASRModelOrganization(modelId: string): string {
   return (
     catalog()[modelId]?.organization?.id ||
-    (catalog()[modelId]?.modelType === "cohere-transcribe" ? "cohere" : "nvidia")
+    (["cohere-transcribe", "cohere-mlx"].includes(catalog()[modelId]?.modelType ?? "") ? "cohere" : "nvidia")
   );
 }
 

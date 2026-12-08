@@ -80,6 +80,7 @@ import {
   getTranscriptionProvider,
   getTranscriptionProviders,
   isOnlineParakeetModel,
+  isCohereMlxModel,
   isSherpaLocalProvider,
 } from "../models/ModelRegistry";
 import { TINFOIL_PROXY_REQUIRED_ERROR } from "../services/transcriptionBaseUrl";
@@ -2327,6 +2328,11 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
 
   cancelProcessing() {
     this._cancelActivationCapture(this._activeProcessingPipeline?.activationCapture);
+    if (this._cohereMlxRequestId) {
+      window.electronAPI?.cancelLocalCohereMlx?.(this._cohereMlxRequestId).catch((error) => {
+        logger.debug("Could not cancel the local Cohere worker", { error: error.message });
+      });
+    }
     if (this.isProcessing) {
       this._processingCancellationGeneration = (this._processingCancellationGeneration ?? 0) + 1;
       this._requestStreamingCancellation();
@@ -2799,6 +2805,7 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
     wasCancelled = neverCancelled
   ) {
     const timings = {};
+    const cohereMlx = isCohereMlxModel(model);
 
     try {
       let result;
@@ -2824,10 +2831,18 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
         );
 
         const transcriptionStart = performance.now();
-        result = await window.electronAPI.transcribeLocalParakeet(arrayBuffer, {
-          model,
-          language: getBaseLanguageCode(this.getEffectiveSttLanguage(getSettings())),
-        });
+        if (wasCancelled()) throw new DOMException("Transcription cancelled", "AbortError");
+        const requestId = cohereMlx ? crypto.randomUUID() : undefined;
+        if (requestId) this._cohereMlxRequestId = requestId;
+        try {
+          result = await window.electronAPI.transcribeLocalParakeet(arrayBuffer, {
+            model,
+            language: getBaseLanguageCode(this.getEffectiveSttLanguage(getSettings())),
+            ...(requestId ? { requestId } : {}),
+          });
+        } finally {
+          if (this._cohereMlxRequestId === requestId) this._cohereMlxRequestId = null;
+        }
         if (isTranscriptionPolicyRefusal(result)) throw errorFromIpcResult(result);
         timings.transcriptionProcessingDurationMs = Math.round(
           performance.now() - transcriptionStart
@@ -2845,6 +2860,21 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
 
       if (result.success && result.text) {
         const rawText = result.text;
+        if (cohereMlx) {
+          if (wasCancelled()) throw new DOMException("Transcription cancelled", "AbortError");
+          // Verbatim is the contract for interview review. Cleanup would remove fillers,
+          // invalidate word alignment, and could send a local transcript to a cloud LLM.
+          return {
+            success: true,
+            text: rawText,
+            rawText,
+            source: "local-cohere-mlx",
+            words: result.words,
+            segments: result.segments,
+            timings: { ...timings, reasoningProcessingDurationMs: 0 },
+            ...(metadata.rawWav ? { decodedRawWav: true } : {}),
+          };
+        }
         const reasoningStart = performance.now();
         const text = await this.processTranscription(result.text, "local-parakeet", wasCancelled);
         timings.reasoningProcessingDurationMs = Math.round(performance.now() - reasoningStart);
@@ -2868,6 +2898,7 @@ registerProcessor("pcm-streaming-processor", PCMStreamingProcessor);
         throw new Error(result.message || result.error || "Parakeet transcription failed");
       }
     } catch (error) {
+      if (cohereMlx || error.name === "AbortError" || wasCancelled()) throw error;
       if (isTranscriptionPolicyRefusal(error)) throw error;
       if (error.selectionEditFatal) {
         throw error;

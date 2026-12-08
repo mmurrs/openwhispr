@@ -2151,6 +2151,7 @@ class IPCHandlers {
       return async (event, ...args) => {
         const startedPolicy = this.effectivePolicyManager.getCurrent();
         const operation = { channel, args, remote, accountId: startedPolicy.accountId };
+        if (channel === "transcribe-local-parakeet") operation.localSpeechSenderId = event.sender.id;
         // Only the pill's live request belongs to its Cancel button. History and file
         // uploads can later use the same provider through their own IPC channels.
         if (
@@ -5759,6 +5760,21 @@ class IPCHandlers {
       }
     });
 
+    ipcMain.handle("cancel-local-cohere-mlx", async (event, requestId) => {
+      if (typeof requestId !== "string" || requestId.length > 128) return { success: false };
+      // The product controller exists before any asynchronous authorization. Abort
+      // that owner-scoped operation so cancellation also covers queued policy work.
+      for (const [controller, operation] of this._productRequests) {
+        if (operation.channel === "transcribe-local-parakeet" &&
+            operation.localSpeechSenderId === event.sender.id &&
+            operation.args[1]?.requestId === requestId &&
+            getModelType(operation.args[1]?.model) === "cohere-mlx") {
+          controller.abort(Object.assign(createAbortError("Cancelled"), { code: "TRANSCRIPTION_CANCELLED" }));
+        }
+      }
+      return { success: true };
+    });
+
     ipcMain.handle("check-parakeet-installation", async () => {
       return this.parakeetManager.checkInstallation();
     });
@@ -5844,7 +5860,7 @@ class IPCHandlers {
       // into a failing pre-warm.
       if (result.success) {
         process.env.LOCAL_TRANSCRIPTION_PROVIDER =
-          getModelType(modelName) === "cohere-transcribe" ? "cohere" : "nvidia";
+          ["cohere-transcribe", "cohere-mlx"].includes(getModelType(modelName)) ? "cohere" : "nvidia";
         process.env.PARAKEET_MODEL = modelName;
         await this.environmentManager.saveAllKeysToEnvFile();
       }
@@ -11928,6 +11944,12 @@ class IPCHandlers {
       const gen = dictationPreviewGen;
       const provider = dictationPreviewProvider;
       const model = dictationPreviewModel;
+      // MLX runs a model per finished recording. Preview decoding every 1.5 seconds
+      // would queue expensive workers and hold memory after recording stops.
+      if (getModelType(model) === "cohere-mlx") {
+        dictationPreviewBuffer = [];
+        return;
+      }
       const language = dictationPreviewLanguage;
       dictationPreviewTranscribing = true;
       try {

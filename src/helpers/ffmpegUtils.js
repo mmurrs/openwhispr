@@ -196,7 +196,17 @@ function convertToWav(inputPath, outputPath, options = {}) {
   });
 
   return runFFmpegConversion(
-    ["-i", inputPath, "-ar", String(sampleRate), "-ac", String(channels), "-c:a", "pcm_s16le"],
+    [
+      ...(options.localFilesOnly ? ["-protocol_whitelist", "file,pipe"] : []),
+      "-i",
+      inputPath,
+      "-ar",
+      String(sampleRate),
+      "-ac",
+      String(channels),
+      "-c:a",
+      "pcm_s16le",
+    ],
     outputPath,
     { signal }
   );

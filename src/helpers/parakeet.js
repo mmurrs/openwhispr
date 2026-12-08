@@ -5,6 +5,14 @@ const {
   localModelOperationSignal,
   bindLocalModelDownload,
 } = require("./localModelPolicyGate");
+const {
+  CohereMlx,
+  isCohereMlx,
+  getMlxCapability,
+  installedSnapshot,
+  pythonRuntime,
+  weightsSize,
+} = require("./cohereMlx");
 const fs = require("fs");
 const fsPromises = require("fs").promises;
 const path = require("path");
@@ -65,6 +73,7 @@ class ParakeetManager {
   constructor() {
     this.currentDownloadProcess = null;
     this.isInitialized = false;
+    this.cohereMlx = new CohereMlx();
     this.serverManager = new ParakeetServerManager();
   }
 
@@ -88,7 +97,9 @@ class ParakeetManager {
   }
 
   isModelDownloaded(modelName) {
-    return this.serverManager.isModelDownloaded(modelName);
+    return isCohereMlx(modelName)
+      ? !!installedSnapshot(modelName, this.getModelPath(modelName))
+      : this.serverManager.isModelDownloaded(modelName);
   }
 
   // Cohere models keep their weights in encoder.int8.onnx.data; transducers in
@@ -104,6 +115,7 @@ class ParakeetManager {
 
   async _preWarmServer(settings) {
     const { localTranscriptionProvider, parakeetModel, language } = settings;
+    if (isCohereMlx(parakeetModel)) return; // The MLX worker exits after each transcription.
     const capability = getParakeetCapability();
 
     if (
@@ -257,15 +269,31 @@ class ParakeetManager {
 
   async _policyAllowedStartServer(modelName, language) {
     this.validateModelName(modelName);
-    const capability = getParakeetCapability();
+    const capability = isCohereMlx(modelName) ? getMlxCapability() : getParakeetCapability();
     if (!capability.supported) {
       return { success: false, code: capability.code, reason: capability.message };
+    }
+    if (isCohereMlx(modelName)) {
+      pythonRuntime();
+      return this.isModelDownloaded(modelName)
+        ? { success: true }
+        : { success: false, reason: "Download Cohere Transcribe 2 in Settings." };
     }
     return this.serverManager.startServer(modelName, language);
   }
 
+  cancelCohereMlx(requestId) {
+    this.cohereMlx.cancel(requestId);
+  }
+
   async stopServer() {
-    await this.serverManager.stopServer();
+    await Promise.all([this.cohereMlx.stop(), this.serverManager.stopServer()]);
+  }
+
+  async shutdown() {
+    const download = this.currentDownloadProcess;
+    if (isCohereMlx(download?.model)) download.abort();
+    await Promise.all([this.stopServer(), download?.done?.catch(() => {})]);
   }
 
   getServerStatus() {
@@ -308,25 +336,31 @@ class ParakeetManager {
   }
 
   async transcribeLocalParakeet(audioBlob, options = {}) {
-    return runLocalModelOperation(
-      this,
-      "transcription",
-      options.model ?? "",
-      () =>
-        this._policyAllowedTranscribeLocalParakeet(audioBlob, {
-          ...options,
-          signal: localModelOperationSignal(this, options.signal),
-        }),
-      { onAbort: () => this.stopServer() }
-    );
+    const transcribe = (signal) =>
+      runLocalModelOperation(
+        this,
+        "transcription",
+        options.model ?? "",
+        () =>
+          this._policyAllowedTranscribeLocalParakeet(audioBlob, {
+            ...options,
+            signal: localModelOperationSignal(this, signal),
+          }),
+        isCohereMlx(options.model) ? {} : { onAbort: () => this.stopServer() }
+      );
+    return isCohereMlx(options.model)
+      ? this.cohereMlx.schedule(options, transcribe)
+      : transcribe(options.signal);
   }
 
   async _policyAllowedTranscribeLocalParakeet(audioBlob, options = {}) {
     const model = options.model || "parakeet-tdt-0.6b-v3";
-    assertParakeetSupported();
+    if (isCohereMlx(model)) pythonRuntime();
+    else assertParakeetSupported();
     // An unknown model has no engine metadata; guessing one could run the wrong decoder.
     this.validateModelName(model);
-    const serverAvailable = this.serverManager.isAvailable(getModelRuntime(model));
+    const serverAvailable =
+      isCohereMlx(model) || this.serverManager.isAvailable(getModelRuntime(model));
 
     debugLogger.logSTTPipeline("transcribeLocalParakeet - start", {
       options,
@@ -341,7 +375,7 @@ class ParakeetManager {
       );
     }
 
-    if (!this.serverManager.isModelDownloaded(model)) {
+    if (!this.isModelDownloaded(model)) {
       throw new Error(
         `Parakeet model "${model}" not downloaded. Please download it from Settings.`
       );
@@ -372,6 +406,18 @@ class ParakeetManager {
     });
 
     const startTime = Date.now();
+    if (isCohereMlx(model)) {
+      const output = await this.cohereMlx.transcribe(
+        model,
+        this.getModelPath(model),
+        audioBuffer,
+        options
+      );
+      const result = this.parseParakeetResult(output);
+      return result.success
+        ? { ...result, segments: output.segments, words: output.words }
+        : result;
+    }
     const result = await this.serverManager.transcribe(audioBuffer, {
       modelName: model,
       language: options.language,
@@ -424,20 +470,64 @@ class ParakeetManager {
 
   async _policyAllowedDownloadParakeetModel(modelName, progressCallback = null) {
     this.validateModelName(modelName);
-    assertParakeetSupported();
+    if (!isCohereMlx(modelName)) assertParakeetSupported();
     const modelConfig = getParakeetModelConfig(modelName);
     if (!modelConfig) throw new Error(`Parakeet model "${modelName}" is retired.`);
 
     const modelPath = this.getModelPath(modelName);
     const modelsDir = this.getModelsDir();
 
-    if (this.serverManager.isModelDownloaded(modelName)) {
+    if (!isCohereMlx(modelName) && this.serverManager.isModelDownloaded(modelName)) {
       rememberInstalledModel("parakeetModels", "", modelName);
       return { model: modelName, downloaded: true, path: modelPath, success: true };
     }
 
     if (this.currentDownloadProcess) {
       throw createDownloadInProgressError(modelName, this.currentDownloadProcess.model);
+    }
+
+    if (isCohereMlx(modelName)) {
+      const { signal, abort } = createDownloadSignal();
+      const unbind = bindLocalModelDownload(this, abort);
+      const transfer = {
+        model: modelName,
+        abort,
+        phase: "progress",
+        percentage: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+      };
+      this.currentDownloadProcess = transfer;
+      const done = this.cohereMlx.download(
+        modelName,
+        modelPath,
+        signal,
+        (downloadedBytes, totalBytes) => {
+          const percentage = Math.min(99, Math.floor((downloadedBytes / totalBytes) * 100));
+          Object.assign(transfer, { downloadedBytes, totalBytes, percentage });
+          progressCallback?.({
+            type: "progress",
+            model: modelName,
+            percentage,
+            downloaded_bytes: downloadedBytes,
+            total_bytes: totalBytes,
+          });
+        }
+      );
+      transfer.done = done;
+      try {
+        await done;
+        rememberInstalledModel("parakeetModels", "", modelName);
+        return {
+          model: modelName,
+          downloaded: true,
+          path: installedSnapshot(modelName, modelPath).directory,
+          success: true,
+        };
+      } finally {
+        unbind();
+        this.currentDownloadProcess = null;
+      }
     }
 
     const archivePath = path.join(modelsDir, `${modelName}.tar.bz2`);
@@ -775,6 +865,19 @@ class ParakeetManager {
       totalBytes: activeDownload ? this.currentDownloadProcess.totalBytes : 0,
     };
 
+    if (isCohereMlx(modelName)) {
+      const snapshot = installedSnapshot(modelName, modelPath);
+      return {
+        ...getMlxCapability(),
+        model: modelName,
+        downloaded: !!snapshot,
+        path: snapshot?.directory,
+        size_bytes: snapshot?.bytes || 0,
+        size_mb: Math.round((snapshot?.bytes || 0) / (1024 * 1024)),
+        success: true,
+        ...downloadStatus,
+      };
+    }
     if (this.serverManager.isModelDownloaded(modelName)) {
       const sizeBytes = this._getModelWeightsSize(modelPath);
       return {
@@ -809,10 +912,21 @@ class ParakeetManager {
 
   async deleteParakeetModel(modelName) {
     const modelPath = this.getModelPath(modelName);
+    if (isCohereMlx(modelName)) {
+      if (this.currentDownloadProcess?.model === modelName)
+        return { success: false, error: "Cancel the Cohere Transcribe 2 download first." };
+      if (!fs.existsSync(modelPath) && installedSnapshot(modelName, modelPath))
+        return {
+          success: false,
+          error: "Cohere Transcribe 2 is stored in a shared Hugging Face cache.",
+        };
+    }
 
     if (fs.existsSync(modelPath)) {
       try {
-        const freedBytes = this._getModelWeightsSize(modelPath);
+        const freedBytes = isCohereMlx(modelName)
+          ? weightsSize(modelName, modelPath)
+          : this._getModelWeightsSize(modelPath);
 
         fs.rmSync(modelPath, { recursive: true, force: true });
         forgetInstalledModels("parakeetModels", "", modelName);
@@ -833,6 +947,11 @@ class ParakeetManager {
   }
 
   async deleteAllParakeetModels() {
+    const download = this.currentDownloadProcess;
+    if (isCohereMlx(download?.model)) {
+      download.abort();
+      await download.done.catch(() => {});
+    }
     const modelsDir = this.getModelsDir();
     let totalFreed = 0;
     let deletedCount = 0;
@@ -847,7 +966,9 @@ class ParakeetManager {
         if (entry.isDirectory()) {
           const dirPath = path.join(modelsDir, entry.name);
           try {
-            totalFreed += this._getModelWeightsSize(dirPath);
+            totalFreed += isCohereMlx(entry.name)
+              ? weightsSize(entry.name, dirPath)
+              : this._getModelWeightsSize(dirPath);
 
             fs.rmSync(dirPath, { recursive: true, force: true });
             deletedCount++;

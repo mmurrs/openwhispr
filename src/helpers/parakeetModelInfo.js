@@ -23,6 +23,7 @@ function getModelRuntime(modelName) {
 }
 
 function getModelType(modelName) {
+  if (getModelInfo(modelName)?.modelType === "cohere-mlx") return "cohere-mlx";
   return getModelInfo(modelName)?.modelType === "cohere-transcribe"
     ? "cohere-transcribe"
     : "transducer";
@@ -39,6 +40,10 @@ function getSherpaModelType(modelName) {
 }
 
 function getRequiredModelFiles(modelName) {
+  if (getModelType(modelName) === "cohere-mlx") {
+    return ["config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json",
+      "alignment_tokenizer/tokenizer.json", "alignment_tokenizer/tokenizer_config.json"];
+  }
   return getModelType(modelName) === "cohere-transcribe"
     ? COHERE_TRANSCRIBE_MODEL_FILES
     : TRANSDUCER_MODEL_FILES;
